@@ -1,70 +1,92 @@
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: plex 
+  name: plex
+  namespace: default
   labels:
     app: plex
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: plex
-  strategy:
-    type: Recreate
   template:
     metadata:
       labels:
         app: plex
     spec:
-#      hostNetwork: true
+      runtimeClassName: nvidia
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker-01
+        iSCSI: "true"
+      imagePullSecrets:
+        - name: image-registry-credentials
+      terminationGracePeriodSeconds: 90
       containers:
-      - name: plex 
-        image: plexinc/pms-docker:latest 
-        imagePullPolicy: Always 
-        ports:
-        - containerPort: 32400
-          name: web-ui 
-          protocol: TCP
-        - containerPort: 3005
-          protocol: TCP
-        - containerPort: 8324 
-          protocol: TCP
-        - containerPort: 32469
-          protocol: TCP
-        - containerPort: 1900 
-          protocol: TCP
-        - containerPort: 32410 
-          protocol: TCP
-        - containerPort: 32412 
-          protocol: TCP
-        - containerPort: 32413 
-          protocol: TCP
-        - containerPort: 32414 
-          protocol: TCP
-        env:
-        - name: PLEX_UID
-          value: "444"
-        - name: GROUP_UID
-          value: "321"
-        - name: UMASK_SET
-          value: "002"
-        - name: VERSION
-          value: docker
-        - name: ALLOWED_NETWORKS
-          value: 192.168.0.1/24 
-        - name: "CLAIM"
-          value: claim-RMjNee5yKwRmNj36pEWz 
-        volumeMounts:
-        - name: k8s-pv01
-          mountPath: /config
-          subPath: plex/config
-        - name: media
-          mountPath: /data/media
+        - name: plex
+          image: 192.168.50.222:32050/plexinc/pms-docker@sha256:6d778d41daae68f89115aa87a44ae14a96b23e71a2093da173b5a9aac4091336
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: web-ui
+              containerPort: 32400
+          env:
+            - name: TZ
+              value: America/Denver
+            - name: PLEX_UID
+              value: "444"
+            - name: PLEX_GID
+              value: "321"
+            - name: CHANGE_CONFIG_DIR_OWNERSHIP
+              value: "false"
+            - name: ADVERTISE_IP
+              value: http://192.168.50.221:32400/
+            - name: NVIDIA_DRIVER_CAPABILITIES
+              value: compute,utility,video
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "2"
+              memory: 5Gi
+              ephemeral-storage: 1Gi
+              nvidia.com/gpu: 1
+          startupProbe:
+            httpGet:
+              path: /identity
+              port: web-ui
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /identity
+              port: web-ui
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: web-ui
+            periodSeconds: 30
+            failureThreshold: 5
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: media
+              mountPath: /data/media
+              readOnly: true
+            - name: transcode
+              mountPath: /transcode
       volumes:
-      - name: k8s-pv01 
-        persistentVolumeClaim:
-          claimName: synology-k8s-pv01
-      - name: media
-        persistentVolumeClaim:
-          claimName: synology-media
+        - name: config
+          persistentVolumeClaim:
+            claimName: plex-config
+        - name: media
+          persistentVolumeClaim:
+            claimName: synology-media
+            readOnly: true
+        - name: transcode
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi

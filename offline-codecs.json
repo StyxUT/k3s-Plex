@@ -1,0 +1,26 @@
+{
+  "plexVersion": "1.43.5.11079-b3b13e506",
+  "cacheDirectory": "a336ba9-16a9aaf440ee9a92b75f070b-linux-x86_64",
+  "files": [
+    {
+      "file": "libh264_decoder.so",
+      "url": "https://downloads.plex.tv/codecs/a336ba9-16a9aaf440ee9a92b75f070b/linux-x86_64-standard/libh264_decoder.so",
+      "sha256": "88aa53dbd62b71251b0a0938da8dcb9cf450195ad453f35eb59f3ef213ee0773"
+    },
+    {
+      "file": "libhevc_decoder.so",
+      "url": "https://downloads.plex.tv/codecs/a336ba9-16a9aaf440ee9a92b75f070b/linux-x86_64-standard/libhevc_decoder.so",
+      "sha256": "e116f04ecc6c51189cc26143293ac5a45b1c1bfeb1bde29741368132fcea97f0"
+    },
+    {
+      "file": "libaac_decoder.so",
+      "url": "https://downloads.plex.tv/codecs/a336ba9-16a9aaf440ee9a92b75f070b/linux-x86_64-standard/libaac_decoder.so",
+      "sha256": "24795482c7cbaa472434bd31c60cf95352d9c5614621581f440535679dfbd22c"
+    },
+    {
+      "file": "libaac_encoder.so",
+      "url": "https://downloads.plex.tv/codecs/a336ba9-16a9aaf440ee9a92b75f070b/linux-x86_64-standard/libaac_encoder.so",
+      "sha256": "41b3bd181f50150849f640a17f0b0c57042a501d9960e7a07b2b8383920a8f1d"
+    }
+  ]
+}
