@@ -8,10 +8,11 @@ neither workload has reserved VRAM, GPU throughput, or fault isolation.
 
 Trial UI/backend: `http://192.168.50.221:32400/web`. Service `plex` uses
 NodePort 32400 and `externalTrafficPolicy: Local`. No host networking, legacy
-externalIPs, unauthenticated LAN bypass, or new firewall rule is configured.
+externalIPs, unauthenticated LAN bypass, or inbound firewall rule is configured.
 `https://plex.styxut.net` remains on the NAS until a separately approved cutover.
-Worker-01 remains internet-restricted; authentication/metadata connectivity is
-not inferred from successful local playback.
+Worker-01 remains internet-restricted except for the narrow Plex HTTPS
+exception documented below. A full metadata/library refresh is not accepted
+merely from successful account discovery or local playback.
 
 ## Image
 
@@ -27,7 +28,8 @@ download Plex during startup. Pull credentials are the existing
 The server release still requires separately downloaded playback codecs. The
 first trial reached NVENC successfully but failed playback because the old
 copied cache lacked the current HEVC decoder and worker-01 could not reach
-`servers.plex.tv`. No firewall exception was added.
+`servers.plex.tv`. No firewall exception was added during initial playback
+testing; a later explicitly approved account-discovery exception is below.
 
 Current H.264/HEVC decoders and AAC decoder/encoder were acquired **on worker-02**
 from HTTPS vendor URLs, verified against SHA-256 values returned by the vendor's
@@ -66,7 +68,7 @@ every image update; successful image promotion alone is not playback readiness.
 
 The copied Preferences.xml caps simultaneous video transcodes at one, enables
 hardware decoding/encoding, disables HDR tone mapping and automatic library
-scans/background media generation, disables relay/public publishing, and removes
+scans/background media generation, disables relay, and removes
 the legacy unauthenticated network bypass. These are persistent application
 preferences, not environment-variable settings; verify effective settings via
 Plex before extending the trial. No claim token is committed or required when
@@ -80,6 +82,51 @@ On Plex 1.43.5, the verified cap preferences are `TranscodeCountLimit=1`,
 `TranscoderMaxTranscodeSessions` key is not an exposed setting in this release
 and must not be relied upon as the cap. These three effective caps were set
 and read back after startup.
+
+### Account discovery and secure local access — approved 2026-10-30
+
+The initial offline trial did not appear in the user's server selector. With
+explicit approval, `PublishServerOnPlexOnlineKey` was changed to `1` through
+the authenticated Plex API; `ManualPortMappingMode=1`, `RelayEnabled=0` and
+the worker-01 custom connection were preserved. The cloud resource registry
+was verified to contain **Plex-k3s GPU Trial**, matched by the server API's
+`machineIdentifier` (the processed identity, not the raw Preferences.xml UUID).
+
+pfSense rule `SERV-PLEX-TRIAL-HTTPS-01`, tracker `1793395227`, allows only
+IPv4 TCP/443 from `192.168.50.221/32` to DNS-backed alias
+`PLEX_TRIAL_CLOUD_HOSTS`: `plex.tv`, `clients.plex.tv`, `servers.plex.tv`,
+`pubsub.plex.tv`. It is a logged floating quick ingress pass on Services
+`opt14`. This is **node-scoped**, not per-pod isolation, and matches resolved
+IP addresses, including shared CDN addresses, not TLS hostnames. IPv6 remains
+blocked. There is no general web-egress rule for worker-01.
+
+Both host and Plex-pod HTTPS to the account service succeeded (expected 401
+without credentials); an authenticated resource lookup returned 200 and the
+trial server entry. Unrelated HTTPS and Plex TCP/80 from worker-01, and Plex
+HTTPS from worker-03, remained blocked. All preexisting pfSense rules/aliases,
+NAT, package settings including HAProxy, interfaces and system settings were
+compared to the protected checkpoint and remained unchanged. Runtime NAT has
+no port-32400 mapping. No incoming forward or NAS proxy cutover was added.
+
+An expired Plex certificate inherited from the old configuration initially
+prevented a verified-TLS local connection. Restarting **only Plex** after the
+egress grant renewed it. The exact secure local URI advertised by Plex's cloud
+API then resolved to worker-01 and returned identity HTTP 200 with normal
+certificate validation. No DNS-rebinding exception or TLS bypass was needed.
+Frigate was not restarted, and the one-transcode cap survived the Plex restart.
+
+Refresh Plex Web and choose **More → Plex-k3s GPU Trial**. Pin its libraries
+only after selecting the intended server; opening the locally hosted Web app
+does not itself select that server instead of Synology-Plex.
+
+Plex settings checkpoint on worker-01:
+`/home/ai/.config/plex-backups/registration-20261030/Preferences.xml` (secret).
+Firewall checkpoints on Bastion:
+`~/.config/pfsense/plex-registration-20261030/` (secret). Roll back only the
+publication/custom-connection preferences through the API, and remove only
+the rule identified by its tracker plus its dedicated alias if no longer used;
+do not restore an entire older firewall configuration. Disabling publication
+or removing egress can hide the trial again and prevent certificate renewal.
 
 ## Deployment and validation
 
@@ -134,7 +181,7 @@ still serves its separate original server identity.
 
 Full 1080p/4K, HDR, subtitle burn-in, AV1, peak camera activity and long-duration
 operation are not accepted by this test. The copied older k3s library and
-restricted online metadata/authentication remain separate migration concerns.
+full metadata/library-refresh acceptance remain separate migration concerns.
 
 ## Rollback and backups
 
