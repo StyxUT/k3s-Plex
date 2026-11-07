@@ -1,134 +1,87 @@
-# Plex — worker-01 controlled GPU trial
+# Plex-k3s
 
-## Scope
+Production server on `k3s-worker-01`, promoted from the existing trial by user
+approval on 2026-11-06. Historical preparation and Apple compatibility tests
+are retained in [TRIAL.md](TRIAL.md).
 
-One Plex replica is pinned to `k3s-worker-01` with the NVIDIA runtime. The P400
-is shared with Frigate through two device-plugin time-sliced allocations;
-neither workload has reserved VRAM, GPU throughput, or fault isolation.
+## Endpoints and placement
 
-Trial UI/backend: `http://192.168.50.221:32400/web`. Service `plex` uses
-NodePort 32400 and `externalTrafficPolicy: Local`. No host networking, legacy
-externalIPs, unauthenticated LAN bypass, or inbound firewall rule is configured.
-`https://plex.styxut.net` remains on the NAS until a separately approved cutover.
-Worker-01 remains internet-restricted except for the narrow Plex HTTPS
-exception documented below. A full metadata/library refresh is not accepted
-merely from successful account discovery or local playback.
+- User-facing URL: **https://plex.styxut.net/web**.
+- Server name: **Plex-k3s**. Select this server in Plex clients; the former
+  Synology-Plex remains a separate server, not an automatically merged identity.
+- Backend/fallback: `http://192.168.50.221:32400/web`; Service `default/plex`,
+  NodePort 32400 with `externalTrafficPolicy: Local`, one Ready replica pinned
+  to worker-01 and NVIDIA runtime. Do not proxy to another node's Local-policy
+  NodePort if it has no Plex endpoint.
+- Existing HAProxy backend `Plex_ipvANY` targets the uniquely named
+  `plex-k3s-worker01` server at `192.168.50.221:32400` over HTTP. Existing
+  frontend, certificate, Host/forwarded headers and access policies are retained.
+  No new inbound NAT or firewall permit is part of this cutover.
 
-## Image
+## GPU limits and resource boundaries
 
-Plex `1.43.5.11079-b3b13e506`, official `docker.io/plexinc/pms-docker`, promoted
-through worker-02. Source and destination manifest-list digest:
-`sha256:6d778d41daae68f89115aa87a44ae14a96b23e71a2093da173b5a9aac4091336`.
-The release image includes the server; do not use `public`/`beta` images that
-download Plex during startup. Pull credentials are the existing
-`image-registry-credentials` Secret, never an inline claim token.
+Plex and Frigate share one physical Quadro P400 using **two** device-plugin
+time-sliced allocations, one per application. Three Plex transcodes do **not**
+require three additional Kubernetes GPU allocations. Sharing provides no VRAM,
+compute-throughput or GPU-fault isolation.
 
-### Offline runtime codecs
+Persistent application preferences, set/read back through authenticated
+`PUT /:/prefs` / `GET /:/prefs`:
 
-The server release still requires separately downloaded playback codecs. The
-first trial reached NVENC successfully but failed playback because the old
-copied cache lacked the current HEVC decoder and worker-01 could not reach
-`servers.plex.tv`. No firewall exception was added during initial playback
-testing; a later explicitly approved account-discovery exception is below.
+| Preference | Production value |
+|---|---|
+| `FriendlyName` | `Plex-k3s` |
+| `TranscodeCountLimit` | `3` overall video transcodes |
+| discovered NVIDIA `_<device-id>-TranscodeCountLimit` | `3` hardware transcodes |
+| `_CPU-TranscodeCountLimit` | `1` CPU fallback |
+| `TranscoderThrottleBuffer` | `30` seconds of read-ahead, reduced from 120 to limit shared-GPU bursts |
+| `customConnections` | `https://plex.styxut.net/,http://192.168.50.221:32400/` |
+| `PublishServerOnPlexOnlineKey` | `1` |
+| `ManualPortMappingMode` / `RelayEnabled` | `1` / `0` |
 
-Current H.264/HEVC decoders and AAC decoder/encoder were acquired **on worker-02**
-from HTTPS vendor URLs, verified against SHA-256 values returned by the vendor's
-HTTPS codec manifest, transferred through Bastion and verified again in the
-Plex container. They persist under:
-`/config/Library/Application Support/Plex Media Server/Codecs/a336ba9-16a9aaf440ee9a92b75f070b-linux-x86_64/`.
+`TranscoderMaxTranscodeSessions` is not this release's effective cap setting.
+These preferences live on the configuration PVC, not in Kubernetes environment
+variables. The image's `ADVERTISE_IP` mirrors the production/fallback URLs for
+reproduction, but is not a substitute for verifying persistent preferences.
 
-`offline-codecs.json` records the exact URLs/checksums. To acquire them again,
-copy it and `scripts/download-codecs.py` to worker-02 and run there:
+Keep the existing two-CPU, 5 GiB pod-memory and 2 GiB RAM-transcode-scratch
+bounds. Preserve user settings: HDR tone mapping was already **enabled** at
+preflight; automatic library scans and scheduled/background generation were
+not enabled by this cutover. Use manual scans until a separate scan policy is
+chosen. HDR/4K tone mapping, subtitle burn-in, AV1 and busy-scene reliability
+are not implied by ordinary SDR hardware-transcode tests.
 
-```sh
-python3 download-codecs.py offline-codecs.json /tmp/opencode/plex-codecs
-```
+## Image, codecs, networking and storage
 
-Transfer the verified files through Bastion, then use `kubectl cp` into the
-matching cache directory and set file ownership to `444:321`. Do not overwrite
-unrelated cached codecs, download directly from worker-01, or assume that these
-assets are compatible with a future Plex release. Additional formats may need
-more reviewed, checksum-pinned assets. Revalidate codec acquisition as part of
-every image update; successful image promotion alone is not playback readiness.
+No image update is part of going live. Official Plex `1.43.5.11079-b3b13e506`
+remains pinned to:
 
-## Storage and migration
+`192.168.50.222:32050/plexinc/pms-docker@sha256:6d778d41daae68f89115aa87a44ae14a96b23e71a2093da173b5a9aac4091336`
 
-- Media is unchanged: PVC `synology-media`, Synology `/volume1/data/media`,
-  mounted at `/data/media`, read-only during the trial.
-- Configuration is PVC `plex-config`, 30 GiB RWO using
-  `synology-iscsi-storage`, mounted at `/config` (UID 444/GID 321).
-- The legacy NFS source `synology-k8s-pv01:plex/config` was copied, not moved.
-  It contains an older `Plex-k3s` library and a server identity verified to be
-  different from the currently running NAS server. It is not a fresh migration
-  of the NAS's current database.
-- `/transcode` is disposable RAM-backed storage bounded to 2 GiB. It counts
-  toward the pod's 5 GiB memory limit. Do not use unbounded root-disk scratch.
-- The migration Job is one-time administration, not part of Kustomize. Never
-  rerun it against populated configuration. The original NFS data is retained.
+Matching NVIDIA driver/video libraries are 580.178.04. `offline-codecs.json`
+and `scripts/download-codecs.py` retain the reviewed offline H.264/HEVC/AAC
+codec assets; acquire only via worker-02 and verify hashes before staging.
 
-The copied Preferences.xml caps simultaneous video transcodes at one, enables
-hardware decoding/encoding, disables HDR tone mapping and automatic library
-scans/background media generation, disables relay, and removes
-the legacy unauthenticated network bypass. These are persistent application
-preferences, not environment-variable settings; verify effective settings via
-Plex before extending the trial. No claim token is committed or required when
-the copied server token remains valid. If re-claiming is necessary, obtain a
-fresh short-lived token and use a protected Kubernetes Secret, not Git.
+The existing logged IPv4 egress exception remains unchanged: pfSense tracker
+`1793395227`, `SERV-PLEX-TRIAL-HTTPS-01`, source worker-01 `/32`, TCP/443 to
+DNS-backed `PLEX_TRIAL_CLOUD_HOSTS` (`plex.tv`, `clients.plex.tv`,
+`servers.plex.tv`, `pubsub.plex.tv`). Despite the historical names this is
+the retained narrow Plex service exception. It matches resolved/shared IPs,
+not TLS hostnames, and is node-scoped after Kubernetes SNAT. No general
+internet access or full metadata/artwork connectivity is claimed.
 
-On Plex 1.43.5, the verified cap preferences are `TranscodeCountLimit=1`,
-`_CPU-TranscodeCountLimit=1`, and the discovered NVIDIA device's
-`_<device-id>-TranscodeCountLimit=1`. Set these through the authenticated
-`PUT /:/prefs` API and confirm them with `GET /:/prefs`. The legacy-looking
-`TranscoderMaxTranscodeSessions` key is not an exposed setting in this release
-and must not be relied upon as the cap. These three effective caps were set
-and read back after startup.
+- Configuration: `default/plex-config`, 30 GiB RWO Synology iSCSI, `/config`,
+  UID 444/GID 321. PV `pvc-dd1b0ae2-e3b1-44bd-9ee4-069200b97eba`, LUN UUID
+  `eb3e27c5-ccb4-44f3-a702-44be44d7613b`, Retain policy.
+- Media: unchanged PVC `synology-media`, NAS `/volume1/data/media`, mounted
+  **read-only** at `/data/media`. No movie or TV files were moved or deleted.
+- This uses the existing k3s database, originally copied from its older NFS
+  config. NAS Plex's latest database/watch history was **not** copied over it.
+- `Plex Compatibility Tests` was removed from this server's library list.
+  Its four isolated media samples under `/data/media/plex-trial-20261030`
+  were deliberately retained, not deleted.
 
-### Account discovery and secure local access — approved 2026-10-30
-
-The initial offline trial did not appear in the user's server selector. With
-explicit approval, `PublishServerOnPlexOnlineKey` was changed to `1` through
-the authenticated Plex API; `ManualPortMappingMode=1`, `RelayEnabled=0` and
-the worker-01 custom connection were preserved. The cloud resource registry
-was verified to contain **Plex-k3s GPU Trial**, matched by the server API's
-`machineIdentifier` (the processed identity, not the raw Preferences.xml UUID).
-
-pfSense rule `SERV-PLEX-TRIAL-HTTPS-01`, tracker `1793395227`, allows only
-IPv4 TCP/443 from `192.168.50.221/32` to DNS-backed alias
-`PLEX_TRIAL_CLOUD_HOSTS`: `plex.tv`, `clients.plex.tv`, `servers.plex.tv`,
-`pubsub.plex.tv`. It is a logged floating quick ingress pass on Services
-`opt14`. This is **node-scoped**, not per-pod isolation, and matches resolved
-IP addresses, including shared CDN addresses, not TLS hostnames. IPv6 remains
-blocked. There is no general web-egress rule for worker-01.
-
-Both host and Plex-pod HTTPS to the account service succeeded (expected 401
-without credentials); an authenticated resource lookup returned 200 and the
-trial server entry. Unrelated HTTPS and Plex TCP/80 from worker-01, and Plex
-HTTPS from worker-03, remained blocked. All preexisting pfSense rules/aliases,
-NAT, package settings including HAProxy, interfaces and system settings were
-compared to the protected checkpoint and remained unchanged. Runtime NAT has
-no port-32400 mapping. No incoming forward or NAS proxy cutover was added.
-
-An expired Plex certificate inherited from the old configuration initially
-prevented a verified-TLS local connection. Restarting **only Plex** after the
-egress grant renewed it. The exact secure local URI advertised by Plex's cloud
-API then resolved to worker-01 and returned identity HTTP 200 with normal
-certificate validation. No DNS-rebinding exception or TLS bypass was needed.
-Frigate was not restarted, and the one-transcode cap survived the Plex restart.
-
-Refresh Plex Web and choose **More → Plex-k3s GPU Trial**. Pin its libraries
-only after selecting the intended server; opening the locally hosted Web app
-does not itself select that server instead of Synology-Plex.
-
-Plex settings checkpoint on worker-01:
-`/home/ai/.config/plex-backups/registration-20261030/Preferences.xml` (secret).
-Firewall checkpoints on Bastion:
-`~/.config/pfsense/plex-registration-20261030/` (secret). Roll back only the
-publication/custom-connection preferences through the API, and remove only
-the rule identified by its tracker plus its dedicated alias if no longer used;
-do not restore an entire older firewall configuration. Disabling publication
-or removing egress can hide the trial again and prevent certificate renewal.
-
-## Deployment and validation
+## Validation and operation
 
 ```sh
 kubectl apply --dry-run=server -k .
@@ -138,66 +91,52 @@ kubectl get pods -l app=plex -o wide
 kubectl get endpointslice -l kubernetes.io/service-name=plex
 ```
 
-Shared GPU prerequisites are maintained in the infrastructure repository:
-`k3s-worker-01-gpu-sharing.yaml` and
-`k3s-worker-01-gpu-device-plugin.yaml`. Apply the ConfigMap before the DaemonSet.
-The worker has matching `libnvidia-decode-580` and `libnvidia-encode-580`
-`580.178.04-0ubuntu0.26.04.1`; packages were acquired on worker-02, verified
-against APT SHA-256 metadata, then installed offline without a kernel/driver
-upgrade or reboot. Preserve version alignment during future driver updates.
+The cutover requires three concurrent NVDEC/NVENC video sessions, Frigate
+health monitoring and verified proxy identity/auth checks. Read-ahead tuning
+matters: the first three-stream test with 120-second buffers saturated GPU
+compute and reached ~108 ms Frigate inference, so it was aborted. Do not treat
+the P400's available VRAM or encoder-session ceiling as reserved performance.
+The retest passed for 150 seconds with 29 samples showing three concurrent
+NVDEC/NVENC/full-hardware pipelines and ~429 MB consumed. Frigate inference
+median/max was 30.885/49.86 ms versus a 22.79 ms baseline; active cameras
+remained at least 5 FPS with zero skipped frames. GPU memory peaked at 652 MiB.
+This was 1920×960 non-DV HEVC/AAC to H.264, not three 4K/HDR streams.
 
-Validate actual `(hw)` decoding and encoding with one representative 1080p SDR
-transcode while watching Frigate inference latency, skipped frames, camera FPS,
-restarts, GPU memory and node CPU. Compare with the baseline (~24 ms inference,
-three cameras near 5 FPS with zero skipped frames). Stop Plex if camera FPS
-degrades, skipped frames persist, GPU faults occur, or inference latency rises
-substantially. Do not raise the one-transcode cap until approved. HDR,
-subtitle burn-in, AV1, busy-scene load and long-running reliability are separate
-acceptance gates.
+After the Plex-only rollout, limits/name/library removal persisted. TLS proxy
+identity matched k3s; Web UI returned 200, unauthenticated libraries 401,
+authenticated libraries 200, and a 1 MiB media range 206. Cloud registration
+confirmed Plex-k3s with the production HTTPS hostname. Saved/generated/runtime
+HAProxy targets agree; previously-UP unrelated backends remained UP. Native
+configuration comparison found only Plex address/name plus revision metadata
+changed; firewall rules, NAT, aliases and remaining HAProxy fields were intact.
 
-Plex has no verified native Prometheus endpoint; no ServiceMonitor is claimed.
+Plex's Apple clients still fail on the tested Dolby Vision Profile 5 content;
+standard H.264/SDR and 4K HEVC Main 10/HDR10 controls played. This deployment
+does not fix that client/format limitation. Do not strip DV metadata and call
+it an HDR10 conversion. No verified native Prometheus endpoint/ServiceMonitor
+is provided. Seerr/other integrations may need explicit selection of the k3s
+server identity; changing the HTTPS backend alone does not migrate credentials
+or integration selections.
 
-### Initial trial result — 2026-10-30
+## Backups and rollback
 
-The two-minute, one-stream HLS test passed after offline codec staging:
+Pre-cutover Preferences.xml and online SQLite database checkpoints are under
+`/config/.admin-backups/go-live-20261106` on the Plex PVC, protected from the
+application user. This is a **same-volume rollback checkpoint**, not off-volume
+disaster recovery. An off-PVC copy was also saved on Bastion at
+`~/.config/plex-backups/go-live-20261106/preferences-and-databases.tar.gz`
+(307,278,201 bytes; SHA-256
+`437e61e7ab2c1a830e038d2f6c365a0bda5042de1cd854188af3fb6d51ba8829`).
+This is a one-time checkpoint, not a recurring disaster-recovery backup plan.
 
-| Measurement | Result |
-|---|---|
-| Source / output | Existing 1920×960 HEVC/AAC → H.264 |
-| Hardware pipeline | NVDEC + NVENC; full hardware video pipeline confirmed |
-| Media actually read | 47.7 MB |
-| Frigate inference | Median 25.06 ms; peak 37.18 ms (baseline median 23.54 ms) |
-| Active camera FPS | 5.0–5.3; zero skipped frames |
-| Total GPU VRAM | 313 MiB during transcode; 167 MiB after stop |
-| Restarts / NVIDIA faults | None observed |
+Protected pfSense checkpoint on Bastion:
+`~/.config/pfsense/plex-live-20261106/config-before.xml`. Restore only the
+affected backend fields through native/package-supported configuration, then
+apply through `POST /api/v2/services/haproxy/apply`. Do not overwrite the entire
+firewall configuration or delete global HAProxy server state.
 
-The initial burst encoded at 6.5–8.3× realtime and then normally throttled;
-this is not a sustained saturation benchmark. Transient inference latency
-increased, even though camera throughput stayed healthy. The test session was
-stopped, with zero transcoder sessions verified afterward. Both applications
-remain Ready, and the one-transcode cap remains in place. NodePort identity
-returns 200; unauthenticated library access returns 401. The NAS HTTPS endpoint
-still serves its separate original server identity.
-
-Full 1080p/4K, HDR, subtitle burn-in, AV1, peak camera activity and long-duration
-operation are not accepted by this test. The copied older k3s library and
-full metadata/library-refresh acceptance remain separate migration concerns.
-
-## Rollback and backups
-
-```sh
-kubectl scale deployment/plex --replicas=0
-```
-
-Keep `plex-config` and its Retain-policy PV/LUN; do not delete storage as a
-rollback. The NAS Plex and its HAProxy backend are unchanged. To disable sharing,
-first stop Plex, then restore the protected pre-trial device-plugin snapshot
-on Bastion under `~/.config/plex-backups/pre-trial-20261030/device-plugin-before.json`
-(runtime fields were stripped for reapplication). Never remove the physical GPU from
-Frigate. Driver video libraries can remain installed; no reboot is required.
-
-Pre-change Plex manifests and the user's uncommitted diff are protected on Arch
-under `~/.config/plex-backups/pre-trial-20261030/`. They contain old sensitive
-values and must not be committed. Snapshot/backup the new block-backed config
-before future upgrades; the retained NFS source is only a pre-trial checkpoint,
-not a current backup of subsequent library changes.
+The NAS server is retained. For proxy rollback, target `synology.home:32400`
+with a distinct server-entry name so stale runtime state cannot pin the wrong
+address. Preserve all other backend fields. Stop only k3s Plex if it harms
+Frigate, and return its cap to the previously accepted value if needed; never
+take the GPU away from Frigate or delete the configuration PVC/PV/LUN.

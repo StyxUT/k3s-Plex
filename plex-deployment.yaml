@@ -41,7 +41,7 @@ spec:
             - name: CHANGE_CONFIG_DIR_OWNERSHIP
               value: "false"
             - name: ADVERTISE_IP
-              value: http://192.168.50.221:32400/
+              value: https://plex.styxut.net/,http://192.168.50.221:32400/
             - name: NVIDIA_DRIVER_CAPABILITIES
               value: compute,utility,video
           resources:
